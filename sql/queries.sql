@@ -83,7 +83,7 @@ ORDER BY r.id;
 -- ----------------------------------------------------------------------------
 
 -- Audit 1: Detects overlapping confirmed bookings on the same room (double-booking on Room 101: bookings 1 and 2).
--- App bug: Missing availability check or two concurrent booking requests processed without locking.
+-- Likely app cause: Missing availability check or two concurrent booking requests processed without locking.
 -- Preventive constraint: EXCLUDE USING gist (room_id WITH =, daterange(checkin, checkout) WITH &&) WHERE (LOWER(status) = 'confirmed').
 -- Requires the btree_gist extension for GiST equality on room_id.
 SELECT b1.id AS booking_1, b2.id AS booking_2, b1.room_id,
@@ -97,20 +97,20 @@ WHERE LOWER(b1.status) = 'confirmed'
   AND b1.checkout > b2.checkin;
 
 -- Audit 2: Detects bookings with reversed dates or zero-night stays (bookings 3 and 4).
--- App bug: Missing date-range validation on the backend API allowing checkout on or before checkin.
+-- Likely app cause: Missing date-range validation on the backend API allowing checkout on or before checkin.
 -- Preventive constraint: CHECK (checkout > checkin).
 SELECT id, room_id, guest_id, checkin, checkout, totalprice, status
 FROM bookings
 WHERE checkout <= checkin;
 
 -- Audit 3: Detects inconsistent status capitalization ("Confirmed" vs "confirmed").
--- App bug: Status saved as unvalidated free text across different code paths without normalizing case.
+-- Likely app cause: Status saved as unvalidated free text across different code paths without normalizing case.
 -- Preventive constraint: CHECK (status IN ('confirmed', 'cancelled', 'pending')) or an ENUM column type.
 SELECT DISTINCT status
 FROM bookings;
 
 -- Audit 4: Detects bookings pointing to non-existent rooms or guests (room_id 9 and guest_id 42).
--- App bug: API inserts booking records without checking if the room or guest exists, or parent rows were deleted without cleanup.
+-- Likely app cause: API inserts booking records without checking if the room or guest exists, or parent rows were deleted without cleanup.
 -- Preventive constraint: FOREIGN KEY (room_id) REFERENCES rooms(id) and FOREIGN KEY (guest_id) REFERENCES guests(id).
 SELECT b.id AS booking_id, b.room_id, b.guest_id
 FROM bookings b
@@ -119,7 +119,7 @@ LEFT JOIN guests g ON b.guest_id = g.id
 WHERE r.id IS NULL OR g.id IS NULL;
 
 -- Audit 5: Detects bookings where totalprice does not equal nights * room price_per_night (booking 8: 21000 vs 19500).
--- App bug: Total price is calculated on the client side and trusted directly by the server instead of recomputing.
+-- Likely app cause: Total price is calculated on the client side and trusted directly by the server instead of recomputing.
 -- Preventive constraint: Server-side price calculation or a BEFORE INSERT/UPDATE trigger enforcing totalprice = (checkout - checkin) * price_per_night.
 SELECT b.id AS booking_id, b.totalprice,
        (b.checkout - b.checkin) * r.price_per_night AS expected_price
@@ -129,7 +129,7 @@ WHERE b.checkout > b.checkin
   AND b.totalprice <> (b.checkout - b.checkin) * r.price_per_night;
 
 -- Audit 6: Detects duplicate identical payments on the same booking (payments 2 and 3 on booking 2).
--- App bug: User double-clicked pay or payment webhook retried without an idempotency check.
+-- Likely app cause: User double-clicked pay or payment webhook retried without an idempotency check.
 -- Preventive constraint: UNIQUE (booking_id, kind, amount, paid_at) or a unique payment gateway idempotency key.
 SELECT booking_id, amount, paid_at, COUNT(*) AS duplicate_count
 FROM payments
@@ -137,7 +137,7 @@ GROUP BY booking_id, amount, paid_at
 HAVING COUNT(*) > 1;
 
 -- Audit 7: Compares total captured payments against booking totalprice (2 and 8 overpaid; 7 and 11 unpaid despite deposit flag; 3, 4, 10 have depositpaid = FALSE).
--- App bug: No upper cap on total payments collected per booking (8 overpaid), and depositpaid set to TRUE before payment succeeded (7, 11).
+-- Likely app cause: No upper cap on total payments collected per booking (8 overpaid), and depositpaid set to TRUE before payment succeeded (7, 11).
 -- Preventive constraint: Trigger/check capping captured payments at totalprice and deriving depositpaid from captured payments.
 SELECT b.id AS booking_id, b.totalprice, b.depositpaid, COALESCE(SUM(p.amount), 0) AS total_captured
 FROM bookings b
@@ -146,7 +146,7 @@ GROUP BY b.id, b.totalprice, b.depositpaid
 HAVING COALESCE(SUM(p.amount), 0) <> b.totalprice;
 
 -- Audit 8: Detects orphan payments, captured payments on cancelled bookings, and failed payments (payments 6, 7, 8).
--- App bug: Cancellation flow changes status without issuing a refund (payment 6), and payments table lacks a foreign key check (payment 7).
+-- Likely app cause: Cancellation flow changes status without issuing a refund (payment 6), and payments table lacks a foreign key check (payment 7).
 -- Preventive constraint: FOREIGN KEY (booking_id) REFERENCES bookings(id) and transactional refund rule when booking status becomes cancelled.
 SELECT p.id AS payment_id, p.booking_id, p.amount, p.status AS payment_status, b.status AS booking_status
 FROM payments p
@@ -154,7 +154,7 @@ LEFT JOIN bookings b ON p.booking_id = b.id
 WHERE b.id IS NULL OR LOWER(b.status) = 'cancelled' OR p.status = 'failed';
 
 -- Audit 9: Detects bookings marked depositpaid = TRUE with no captured payment (bookings 7 and 11).
--- App bug: Application sets depositpaid = TRUE optimistically before confirming the payment gateway capture succeeded.
+-- Likely app cause: Application sets depositpaid = TRUE optimistically before confirming the payment gateway capture succeeded.
 -- Preventive constraint: Trigger updating depositpaid strictly from verified 'captured' rows in payments.
 SELECT b.id AS booking_id, b.depositpaid, p.id AS payment_id
 FROM bookings b
@@ -162,7 +162,7 @@ LEFT JOIN payments p ON p.booking_id = b.id AND p.status = 'captured'
 WHERE b.depositpaid = TRUE AND p.id IS NULL;
 
 -- Audit 10: Detects messages referencing non-existent guests (message 3 -> guest_id 99).
--- App bug: Message submission endpoint accepts arbitrary guest_id values without verifying the guest record exists.
+-- Likely app cause: Message submission endpoint accepts arbitrary guest_id values without verifying the guest record exists.
 -- Preventive constraint: FOREIGN KEY (guest_id) REFERENCES guests(id).
 SELECT m.id AS message_id, m.guest_id, m.subject
 FROM messages m
@@ -170,7 +170,7 @@ LEFT JOIN guests g ON m.guest_id = g.id
 WHERE g.id IS NULL;
 
 -- Audit 11: Detects malformed emails, missing phone numbers, and case-insensitive duplicate guest accounts (guests 1, 3, 4, 5).
--- App bug: Email lookup is case-sensitive (creating duplicate Rahul profiles), email format is unvalidated (Fatima), and phone is left optional (Arjun).
+-- Likely app cause: Email lookup is case-sensitive (creating duplicate Rahul profiles), email format is unvalidated (Fatima), and phone is left optional (Arjun).
 -- Preventive constraint: CREATE UNIQUE INDEX idx_guests_email_lower ON guests (LOWER(email)), CHECK (email ~* '^[^@]+@[^@]+\.[^@]+$'), and phone TEXT NOT NULL.
 SELECT id, firstname, lastname, email, phone
 FROM guests
@@ -181,7 +181,7 @@ WHERE email !~* '^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$'
    );
 
 -- Audit 12: Detects duplicate room numbers and missing/zero nightly rates (rooms 1, 5, 6, 7).
--- App bug: Admin room-creation form lacks a uniqueness check on room_number and allows saving empty or 0 prices.
+-- Likely app cause: Admin room-creation form lacks a uniqueness check on room_number and allows saving empty or 0 prices.
 -- Preventive constraint: UNIQUE (room_number) and price_per_night INT NOT NULL CHECK (price_per_night > 0).
 SELECT *
 FROM rooms
@@ -192,7 +192,7 @@ WHERE price_per_night IS NULL
    );
 
 -- Audit 13: Detects impossible timestamps where booking was created after check-in (booking 5) or before guest existed (booking 9).
--- App bug: Booking timestamps or dates are trusted from the client or backfilled without checking server clock or guest creation date.
+-- Likely app cause: Booking timestamps or dates are trusted from the client or backfilled without checking server clock or guest creation date.
 -- Preventive constraint: Server-generated DEFAULT CURRENT_TIMESTAMP for created_at and CHECK (created_at::date <= checkin).
 SELECT b.id AS booking_id, b.created_at AS booking_created, b.checkin,
 g.id AS guest_id, g.created_at AS guest_created
@@ -200,6 +200,7 @@ FROM bookings b
 LEFT JOIN guests g ON b.guest_id = g.id
 WHERE b.created_at::date > b.checkin
 OR b.created_at::date < g.created_at;
+
 -- 5.3 FROM DATA TO API (Comparing SQL Bugs Against Restful-Booker API)
 
 -- Note: Overlapping room bookings and orphan room references cannot be tested against
@@ -215,6 +216,7 @@ OR b.created_at::date < g.created_at;
 -- Request (Postman Request 16): POST https://restful-booker.herokuapp.com/booking
 -- Body: {"firstname":"Qa","lastname":"ZeroNight","totalprice":3800,"depositpaid":false,"bookingdates":{"checkin":"2026-12-20","checkout":"2026-12-20"},"additionalneeds":"None"}
 -- Response: 200 OK -> {"bookingid":1116,"booking":{"firstname":"Qa","lastname":"ZeroNight","totalprice":3800,"depositpaid":false,"bookingdates":{"checkin":"2026-12-20","checkout":"2026-12-20"},"additionalneeds":"None"}}
+
 -- 5.4 DEVELOPER BUG REPORT (Most Serious Data Problem)
 -- Title: [BUG-DATA-01] Double-booking allowed: two confirmed, deposit-paid stays overlap on Room 101 (room_id = 1)
 -- Environment: PostgreSQL 19 (dbfiddle.uk), bookings & rooms tables (snapshot as of 2026-03-01 00:00)

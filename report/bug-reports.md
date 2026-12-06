@@ -58,7 +58,7 @@ Earlier run (different room, 19-21 Dec over an existing 18-20 Dec booking) gave 
 **Steps:**
 1. Open the home page.
 2. Enter Check In 11/12/2026 and Check Out 07/12/2026, press Check Availability.
-3. Open the room (£150 per night). URL contains checkin=2026-12-11&checkout=2026-12-07. Look at the price summary. *(Check these against web-14 and web-15 and correct if different.)*
+3. Open the room (£150 per night). URL contains checkin=2026-12-11&checkout=2026-12-07. Look at the price summary.
 
 **Actual:** The dates are accepted. The summary shows £150 × -4 nights, plus £25 cleaning and £15 service, total £-560. Reserve Now is enabled.
 **Expected:** An error message, and Reserve Now disabled. Source: a stay cannot end before it starts (assumption).

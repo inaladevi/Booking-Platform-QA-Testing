@@ -55,7 +55,7 @@ WHERE NOT EXISTS (
 )
 ORDER BY r.id;
 
--- 1d: Calculates valid confirmed nights booked per room in March 2026, clamping stays to March edges and skipping reversed-date rows (booking 3).
+-- 1d: Calculates valid confirmed nights booked per room in March 2026, clamping stays to March edges and skipping skipping reversed-date and zero-night rows (bookings 3 and 4).
 SELECT r.id AS room_id,
        r.room_number,
        r.room_type,
